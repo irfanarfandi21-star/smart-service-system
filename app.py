@@ -27,6 +27,48 @@ DEFAULT_FILE = Path(__file__).with_name("data_project.xlsx")
 SLA_COLS = ["SLA 7 Days", "SLA 9 Days", "SLA 16 Days (BA)", "SLA 30 Days (BA)"]
 AGING_COLS = ["Aging WO KPI (berjalan)", "Aging SLA (Tidak melihat hold)", "Aging ATP"]
 
+@st.cache_data(ttl=300, show_spinner="Mengambil dataset spreadsheet online...")
+def load_online_spreadsheet(url, file_type, sheet_name):
+    """Load a public Google Sheets/CSV/XLSX URL. Cache for 5 minutes."""
+    import re
+    import requests
+
+    clean_url = url.strip()
+    # Convert a standard Google Sheets edit/share URL to its export endpoint.
+    match = re.search(r"docs\\.google\\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", clean_url)
+    if match:
+        sheet_id = match.group(1)
+        gid_match = re.search(r"(?:[?&#])gid=([0-9]+)", clean_url)
+        gid = gid_match.group(1) if gid_match else "0"
+        if file_type == "CSV":
+            clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+        else:
+            clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+
+    # Excel Online / OneDrive share links can often be made downloadable by adding download=1.
+    if "1drv.ms" in clean_url or "sharepoint.com" in clean_url:
+        clean_url += ("&" if "?" in clean_url else "?") + "download=1"
+
+    response = requests.get(clean_url, timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+    response.raise_for_status()
+    content = response.content
+    if not content:
+        raise ValueError("Spreadsheet online tidak mengembalikan data.")
+
+    if file_type == "CSV":
+        try:
+            frame = pd.read_csv(io.BytesIO(content))
+        except UnicodeDecodeError:
+            frame = pd.read_csv(io.BytesIO(content), encoding="latin-1")
+    else:
+        frame = pd.read_excel(io.BytesIO(content), sheet_name=sheet_name if sheet_name else 0)
+
+    if isinstance(frame, dict):
+        frame = next(iter(frame.values()))
+    frame.columns = [str(c) for c in frame.columns]
+    searchable = frame.fillna("").astype(str).apply(lambda col: col.str.casefold())
+    return frame, searchable
+
 @st.cache_data(show_spinner="Membaca dataset Excel...")
 def load_excel(source_bytes):
     frame = pd.read_excel(io.BytesIO(source_bytes))
@@ -58,21 +100,63 @@ def get_resource_snapshot():
 
 st.sidebar.markdown("## 🔎 Smart Service")
 st.sidebar.caption("SLA Aging Monitor & Intelligent Search")
+st.sidebar.caption("Data dapat diambil langsung dari spreadsheet online.")
 pages = ["Dashboard Utama", "Monitoring SLA & Aging", "Search Engine", "Monitoring Resource", "Evaluasi Search Engine", "Data Explorer"]
 page = st.sidebar.radio("Navigasi", pages)
-uploaded = st.sidebar.file_uploader("Unggah dataset Excel", type=["xlsx", "xls"])
+source_mode = st.sidebar.radio(
+    "Sumber dataset",
+    ["Spreadsheet Online", "File Excel lokal", "Dataset bawaan"],
+    help="Pilih Spreadsheet Online untuk mengambil data langsung dari Google Sheets atau URL CSV/XLSX yang dapat diakses."
+)
+uploaded = None
 try:
-    if uploaded is not None:
+    if source_mode == "Spreadsheet Online":
+        online_url = st.sidebar.text_input(
+            "URL spreadsheet online",
+            value="https://docs.google.com/spreadsheets/d/1F_H-AgBuTpwQEmy0a6GNg-qynkT0oGd30bjMC6uml7I/edit?gid=635799447#gid=635799447",
+            help="Sumber data utama yang diberikan. Google Sheets harus diatur sebagai Viewer untuk siapa saja yang memiliki link, atau dipublikasikan ke web."
+        )
+        online_type = st.sidebar.selectbox("Format spreadsheet", ["CSV", "Excel (XLSX)"])
+        sheet_name = ""
+        if online_type == "Excel (XLSX)":
+            sheet_name = st.sidebar.text_input("Nama sheet (opsional)", placeholder="Kosongkan untuk sheet pertama")
+        if st.sidebar.button("🔄 Ambil / Refresh Data Online", use_container_width=True):
+            load_online_spreadsheet.clear()
+        if not online_url.strip():
+            st.info("Masukkan URL spreadsheet online pada sidebar, lalu klik **Ambil / Refresh Data Online**.")
+            if DEFAULT_FILE.exists():
+                st.caption("Dataset bawaan tersedia sebagai pratinjau sementara.")
+                raw = DEFAULT_FILE.read_bytes()
+                source_name = DEFAULT_FILE.name + " (fallback lokal)"
+                df, search_frame = load_excel(raw)
+            else:
+                st.stop()
+        else:
+            df, search_frame = load_online_spreadsheet(online_url, "CSV" if online_type == "CSV" else "XLSX", sheet_name)
+            source_name = "Spreadsheet Online"
+    elif source_mode == "File Excel lokal":
+        uploaded = st.sidebar.file_uploader("Unggah dataset Excel", type=["xlsx", "xls"])
+        if uploaded is None:
+            st.info("Unggah file Excel melalui sidebar.")
+            st.stop()
         raw = uploaded.getvalue()
         source_name = uploaded.name
+        df, search_frame = load_excel(raw)
     else:
         if not DEFAULT_FILE.exists():
-            st.error("data_project.xlsx tidak ditemukan. Letakkan file satu folder dengan app.py atau unggah melalui sidebar.")
+            st.error("data_project.xlsx tidak ditemukan di folder aplikasi.")
             st.stop()
         raw, source_name = DEFAULT_FILE.read_bytes(), DEFAULT_FILE.name
-    df, search_frame = load_excel(raw)
+        df, search_frame = load_excel(raw)
 except Exception as exc:
-    st.error(f"Gagal membaca Excel: {exc}")
+    st.error(f"Gagal mengambil atau membaca spreadsheet: {exc}")
+    st.markdown("""
+    **Periksa hal berikut:**
+    - Link spreadsheet benar dan dapat diakses oleh aplikasi.
+    - Google Sheets sudah dibagikan sebagai **Viewer – Anyone with the link**, atau dipublikasikan ke web.
+    - Pilihan format CSV/XLSX sesuai dengan URL.
+    - Untuk Excel Online/OneDrive, gunakan link berbagi yang mengizinkan unduhan.
+    """)
     st.stop()
 
 for key, default in [("search_history", []), ("resource_history", []), ("sla_alert_seen", None)]:
@@ -110,30 +194,80 @@ def build_alerts(frame):
     return pd.DataFrame(), []
 
 if page == "Dashboard Utama":
+    st.subheader("Filter Dashboard")
+    # Filter dashboard berdasarkan PIC, nama project, dan periode Target RFS.
+    dashboard_df = df.copy()
+    date_col = "Target RFS" if "Target RFS" in dashboard_df.columns else ("Created Date" if "Created Date" in dashboard_df.columns else None)
+    if date_col:
+        dashboard_df["_DashboardDate"] = pd.to_datetime(dashboard_df[date_col], errors="coerce", dayfirst=True)
+    else:
+        dashboard_df["_DashboardDate"] = pd.NaT
+
+    f1, f2, f3, f4, f5 = st.columns(5)
+    pic_col = "PIC Project" if "PIC Project" in dashboard_df.columns else None
+    project_col = "Opportunity: Opportunity Name" if "Opportunity: Opportunity Name" in dashboard_df.columns else ("Project Type" if "Project Type" in dashboard_df.columns else None)
+
+    def filter_options(frame, col):
+        if not col:
+            return ["Semua"]
+        vals = frame[col].dropna().astype(str).str.strip()
+        vals = sorted(v for v in vals.unique().tolist() if v and v.casefold() not in ["nan", "none"])
+        return ["Semua"] + vals
+
+    selected_pic = f1.selectbox("PIC Project", filter_options(dashboard_df, pic_col), key="dash_pic")
+    selected_project = f2.selectbox("Project", filter_options(dashboard_df, project_col), key="dash_project")
+    years = sorted(dashboard_df["_DashboardDate"].dropna().dt.year.unique().tolist())
+    selected_year = f3.selectbox("Tahun", ["Semua"] + [str(int(y)) for y in years], key="dash_year")
+    months = list(range(1, 13))
+    month_names = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+    month_options = ["Semua"] + [f"{m:02d} - {month_names[m-1]}" for m in months]
+    selected_month = f4.selectbox("Bulan", month_options, key="dash_month")
+    selected_quarter = f5.selectbox("Quartal", ["Semua", "Q1", "Q2", "Q3", "Q4"], key="dash_quarter")
+
+    if selected_pic != "Semua" and pic_col:
+        dashboard_df = dashboard_df[dashboard_df[pic_col].fillna("").astype(str).str.strip() == selected_pic]
+    if selected_project != "Semua" and project_col:
+        dashboard_df = dashboard_df[dashboard_df[project_col].fillna("").astype(str).str.strip() == selected_project]
+    if selected_year != "Semua":
+        dashboard_df = dashboard_df[dashboard_df["_DashboardDate"].dt.year == int(selected_year)]
+    if selected_month != "Semua":
+        dashboard_df = dashboard_df[dashboard_df["_DashboardDate"].dt.month == int(selected_month[:2])]
+    if selected_quarter != "Semua":
+        quarter_num = int(selected_quarter[1])
+        dashboard_df = dashboard_df[dashboard_df["_DashboardDate"].dt.quarter == quarter_num]
+
+    dashboard_active_df = dashboard_df.copy()
+    if status_col:
+        dashboard_active_df = dashboard_active_df[~norm(dashboard_active_df[status_col]).isin(["completed", "cancelled", "canceled"])]
+    if "Opportunity: Stage" in dashboard_active_df.columns:
+        dashboard_active_df = dashboard_active_df[~norm(dashboard_active_df["Opportunity: Stage"]).isin(["cancellation", "cancelled", "canceled"])]
+
+    date_basis = date_col if date_col else "tanggal tidak tersedia"
+    st.caption(f"Periode berdasarkan: {date_basis} · Data sesuai filter: {len(dashboard_df):,} baris · Pekerjaan aktif: {len(dashboard_active_df):,} baris")
     st.subheader("Ringkasan Operasional")
     a,b,c,d = st.columns(4)
-    a.metric("Total baris dataset", f"{total_rows:,}")
+    a.metric("Total baris sesuai filter", f"{len(dashboard_df):,}")
     b.metric("Jumlah kolom", f"{total_cols:,}")
-    c.metric("Pekerjaan aktif", f"{len(active_df):,}")
-    alerts, ident = build_alerts(active_df)
+    c.metric("Pekerjaan aktif", f"{len(dashboard_active_df):,}")
+    alerts, ident = build_alerts(dashboard_active_df)
     d.metric("Peringatan SLA", f"{len(alerts):,}", delta="Per baris SLA yang overdue", delta_color="inverse")
     st.markdown("### Status SLA dari dataset")
     if available_sla:
         cols = st.columns(len(available_sla))
         for i, col in enumerate(available_sla):
-            count = int(sla_overdue(active_df, col).sum())
+            count = int(sla_overdue(dashboard_active_df, col).sum())
             cols[i].metric(f"Overdue · {col}", f"{count:,}")
-        chart = pd.DataFrame({"SLA": available_sla, "Overdue": [int(sla_overdue(active_df,c).sum()) for c in available_sla]})
+        chart = pd.DataFrame({"SLA": available_sla, "Overdue": [int(sla_overdue(dashboard_active_df,c).sum()) for c in available_sla]})
         st.plotly_chart(px.bar(chart, x="SLA", y="Overdue", text="Overdue", title="Jumlah SLA Overdue pada pekerjaan aktif"), use_container_width=True)
     else:
         st.warning("Kolom SLA 7/9/16/30 hari tidak ditemukan pada dataset.")
-    if "Status SF" in df:
-        counts=df["Status SF"].fillna("(Kosong)").astype(str).value_counts().rename_axis("Status").reset_index(name="Jumlah")
+    if "Status SF" in dashboard_df:
+        counts=dashboard_df["Status SF"].fillna("(Kosong)").astype(str).value_counts().rename_axis("Status").reset_index(name="Jumlah")
         st.plotly_chart(px.pie(counts,names="Status",values="Jumlah",hole=.45,title="Distribusi Status SF"),use_container_width=True)
     st.markdown("### Data terbaru (berdasarkan Last Modified Date)")
-    if "Last Modified Date" in df:
-        recent=df.sort_values("Last Modified Date",ascending=False,na_position="last").head(10)
-    else: recent=df.head(10)
+    if "Last Modified Date" in dashboard_df:
+        recent=dashboard_df.sort_values("Last Modified Date",ascending=False,na_position="last").head(10)
+    else: recent=dashboard_df.head(10)
     st.dataframe(recent,use_container_width=True,hide_index=True)
 
 elif page == "Monitoring SLA & Aging":
