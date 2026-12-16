@@ -13,7 +13,7 @@ try:
 except ImportError:
     psutil = None
 
-st.set_page_config(page_title="Smart Service System", page_icon="🔎", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Reguler Project iForte", page_icon="🔎", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""
 <style>
