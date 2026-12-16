@@ -315,49 +315,169 @@ elif page == "Monitoring SLA & Aging":
 
 elif page == "Search Engine":
     st.subheader("Search Engine")
-    st.caption("Pencarian substring tanpa membedakan huruf besar/kecil pada dataset aktif.")
-    query=st.text_input("Masukkan kata kunci",placeholder="Contoh: Opp-136293, Completed, nama account, work order...")
-    scope=st.radio("Cakupan pencarian",["Seluruh kolom","Pilih kolom"],horizontal=True)
-    selected_cols=st.multiselect("Kolom pencarian",list(df.columns),default=list(df.columns[:min(8,len(df.columns))])) if scope=="Pilih kolom" else list(df.columns)
-    if query.strip():
-        before=get_resource_snapshot()
-        started=time.perf_counter()
-        term=query.strip().casefold()
-        if selected_cols:
-            matched=search_frame[selected_cols].apply(lambda col:col.str.contains(term,regex=False,na=False)).any(axis=1)
-            results=df.loc[matched].copy()
-        else: results=df.iloc[0:0].copy()
-        elapsed=(time.perf_counter()-started)*1000
-        after=get_resource_snapshot()
+    st.caption("Pencarian substring tanpa membedakan huruf besar/kecil dan filter kolom pada dataset aktif.")
+
+    def resolve_col(frame, candidates):
+        col_map = {c.strip().casefold(): c for c in frame.columns}
+        for cand in candidates:
+            found = col_map.get(cand.strip().casefold())
+            if found:
+                return found
+        return None
+
+    def unique_filter_values(frame, col):
+        if not col or col not in frame.columns:
+            return []
+        vals = frame[col].dropna().astype(str).str.strip()
+        vals = sorted(v for v in vals.unique().tolist() if v and v.casefold() not in ["nan", "none"])
+        return vals
+
+    pic_search_col = resolve_col(df, ["PIC Project", "Pic Project"])
+    sf_search_col = resolve_col(df, ["Status SF", "status sf"])
+    progress_search_col = resolve_col(df, ["Status Progress", "status progress"])
+
+    query = st.text_input(
+        "Masukkan kata kunci",
+        placeholder="Contoh: Opp-136293, Completed, nama account, work order...",
+    )
+
+    f1, f2, f3 = st.columns(3)
+    selected_pic_se = f1.selectbox(
+        "PIC Project",
+        ["Semua"] + unique_filter_values(df, pic_search_col),
+        key="se_pic",
+    )
+    selected_sf_se = f2.selectbox(
+        "Status SF",
+        ["Semua"] + unique_filter_values(df, sf_search_col),
+        key="se_status_sf",
+    )
+    selected_progress_se = f3.selectbox(
+        "Status Progress",
+        ["Semua"] + unique_filter_values(df, progress_search_col),
+        key="se_status_progress",
+    )
+
+    scope = st.radio("Cakupan pencarian", ["Seluruh kolom", "Pilih kolom"], horizontal=True)
+    selected_cols = (
+        st.multiselect(
+            "Kolom pencarian",
+            list(df.columns),
+            default=list(df.columns[: min(8, len(df.columns))]),
+        )
+        if scope == "Pilih kolom"
+        else list(df.columns)
+    )
+
+    has_query = bool(query.strip())
+    has_filters = (
+        selected_pic_se != "Semua"
+        or selected_sf_se != "Semua"
+        or selected_progress_se != "Semua"
+    )
+
+    if has_query or has_filters:
+        before = get_resource_snapshot()
+        started = time.perf_counter()
+
+        mask = pd.Series(True, index=df.index)
+
+        if selected_pic_se != "Semua" and pic_search_col:
+            mask &= df[pic_search_col].fillna("").astype(str).str.strip() == selected_pic_se
+
+        if selected_sf_se != "Semua" and sf_search_col:
+            mask &= df[sf_search_col].fillna("").astype(str).str.strip() == selected_sf_se
+
+        if selected_progress_se != "Semua" and progress_search_col:
+            mask &= df[progress_search_col].fillna("").astype(str).str.strip() == selected_progress_se
+
+        if has_query:
+            term = query.strip().casefold()
+            if selected_cols:
+                text_matched = (
+                    search_frame[selected_cols]
+                    .apply(lambda col: col.str.contains(term, regex=False, na=False))
+                    .any(axis=1)
+                )
+                mask &= text_matched
+            else:
+                mask &= False
+
+        results = df.loc[mask].copy()
+        elapsed = (time.perf_counter() - started) * 1000
+        after = get_resource_snapshot()
+
+        ringkasan_filter = []
+        if selected_pic_se != "Semua":
+            ringkasan_filter.append(f"PIC={selected_pic_se}")
+        if selected_sf_se != "Semua":
+            ringkasan_filter.append(f"SF={selected_sf_se}")
+        if selected_progress_se != "Semua":
+            ringkasan_filter.append(f"Progress={selected_progress_se}")
+
+        label_riwayat = query.strip() if has_query else f"[Filter: {', '.join(ringkasan_filter)}]"
+        if has_query and ringkasan_filter:
+            label_riwayat = f"{query.strip()} ({', '.join(ringkasan_filter)})"
+
         if before and after:
-            resource={"waktu":datetime.now().strftime("%Y-%m-%d %H:%M:%S"),"kata_kunci":query.strip(),
-                      "cpu_sebelum_pct":before["cpu"],"cpu_sesudah_pct":after["cpu"],
-                      "ram_sebelum_pct":before["ram"],"ram_sesudah_pct":after["ram"],
-                      "ram_digunakan_gb":after["ram_used"],"ram_total_gb":after["ram_total"]}
+            resource = {
+                "waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "kata_kunci": label_riwayat,
+                "cpu_sebelum_pct": before["cpu"],
+                "cpu_sesudah_pct": after["cpu"],
+                "ram_sebelum_pct": before["ram"],
+                "ram_sesudah_pct": after["ram"],
+                "ram_digunakan_gb": after["ram_used"],
+                "ram_total_gb": after["ram_total"],
+            }
             st.session_state.resource_history.append(resource)
-        st.session_state.search_history.append({"waktu":datetime.now().strftime("%Y-%m-%d %H:%M:%S"),"kata_kunci":query.strip(),
-            "waktu_ms":elapsed,"data_diperiksa":len(df),"hasil_ditemukan":len(results),"kolom":len(selected_cols)})
-        speed="Sangat cepat" if elapsed<100 else "Cepat" if elapsed<500 else "Cukup lama" if elapsed<=1500 else "Lambat"
-        a,b,c,d=st.columns(4)
-        a.metric("Waktu pencarian",f"{elapsed:.3f} ms")
-        b.metric("Waktu (detik)",f"{elapsed/1000:.6f}")
-        c.metric("Baris diperiksa",f"{len(df):,}")
-        d.metric("Hasil ditemukan",f"{len(results):,}")
+
+        st.session_state.search_history.append({
+            "waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "kata_kunci": label_riwayat,
+            "waktu_ms": elapsed,
+            "data_diperiksa": len(df),
+            "hasil_ditemukan": len(results),
+            "kolom": len(selected_cols) if has_query else len(df.columns),
+        })
+
+        speed = (
+            "Sangat cepat"
+            if elapsed < 100
+            else "Cepat"
+            if elapsed < 500
+            else "Cukup lama"
+            if elapsed <= 1500
+            else "Lambat"
+        )
+        a, b, c, d = st.columns(4)
+        a.metric("Waktu pencarian", f"{elapsed:.3f} ms")
+        b.metric("Waktu (detik)", f"{elapsed/1000:.6f}")
+        c.metric("Baris diperiksa", f"{len(df):,}")
+        d.metric("Hasil ditemukan", f"{len(results):,}")
         st.info(f"Kecepatan pencarian: **{speed}**")
+
         if after:
-            r1,r2,r3=st.columns(3)
-            r1.metric("CPU setelah pencarian",f"{after['cpu']:.1f}%")
-            r2.metric("RAM terpakai",f"{after['ram_used']:.2f} GB / {after['ram_total']:.2f} GB")
-            r3.metric("Persentase RAM",f"{after['ram']:.1f}%")
+            r1, r2, r3 = st.columns(3)
+            r1.metric("CPU setelah pencarian", f"{after['cpu']:.1f}%")
+            r2.metric("RAM terpakai", f"{after['ram_used']:.2f} GB / {after['ram_total']:.2f} GB")
+            r3.metric("Persentase RAM", f"{after['ram']:.1f}%")
         else:
             st.warning("Pengukuran RAM/CPU tidak tersedia. Instal psutil: pip install psutil")
+
         st.markdown("### Hasil Pencarian")
-        st.dataframe(results,use_container_width=True,hide_index=True)
+        st.dataframe(results, use_container_width=True, hide_index=True)
         if not results.empty:
-            st.download_button("⬇️ Unduh hasil (Excel)",make_download(results),"hasil_pencarian.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        else: st.warning("Tidak ada data yang cocok.")
+            st.download_button(
+                "⬇️ Unduh hasil (Excel)",
+                make_download(results),
+                "hasil_pencarian.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        else:
+            st.warning("Tidak ada data yang cocok.")
     else:
-        st.info("Masukkan kata kunci untuk mulai mencari.")
+        st.info("Masukkan kata kunci atau pilih filter PIC Project / Status SF / Status Progress untuk mulai mencari.")
 
 elif page == "Monitoring Resource":
     st.subheader("Monitoring Penggunaan RAM & Prosesor")
