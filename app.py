@@ -537,4 +537,3 @@ elif page == "Data Explorer":
 st.sidebar.divider()
 st.sidebar.caption(f"Dataset aktif: {total_rows:,} baris × {total_cols:,} kolom")
 
-Menganalisis
