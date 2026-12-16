@@ -113,7 +113,7 @@ try:
     if source_mode == "Spreadsheet Online":
         online_url = st.sidebar.text_input(
             "URL spreadsheet online",
-            value="https://docs.google.com/spreadsheets/d/e/2PACX-1vQV0VYJimtWJVS1-Bx4CtYiDjSjy9Mz3n4DghPnrOcvwBtatDi3Xn9JGNBZAjf7FSUDFmmxnxlI2-F6/pub?output=csv",
+            value="https://docs.google.com/spreadsheets/d/e/2PACX-1vQV0VYJimtWJVS1-Bx4CtYiDjSjy9Mz3n4DghPnrOcvwBtatDi3Xn9JGNBZAjf7FSUDFmmxnxlI2-F6/pub?gid=635799447&single=true&output=csv",
             help="Sumber data utama yang diberikan. Google Sheets harus diatur sebagai Viewer untuk siapa saja yang memiliki link, atau dipublikasikan ke web."
         )
         online_type = st.sidebar.selectbox("Format spreadsheet", ["CSV", "Excel (XLSX)"])
