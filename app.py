@@ -1,4 +1,3 @@
-
 import io
 import time
 from pathlib import Path
@@ -652,22 +651,26 @@ elif page == "Search Engine":
                 for col_name in editable_cols:
                     assign_edited_column(st.session_state.edited_df, edited_results.index, col_name, edited_results[col_name])
                 sa_json_payload = ""
-                if gs_sa_file is not None:
-                    sa_json_payload = gs_sa_file.getvalue().decode("utf-8")
-                elif gs_sa_text.strip():
-                    sa_json_payload = gs_sa_text.strip()
+                uploaded_sa = st.session_state.get("gs_sa_file")
+                pasted_sa = st.session_state.get("gs_sa_text", "")
+                if uploaded_sa is not None:
+                    sa_json_payload = uploaded_sa.getvalue().decode("utf-8")
+                elif str(pasted_sa).strip():
+                    sa_json_payload = str(pasted_sa).strip()
                 elif "gcp_service_account" in st.secrets:
                     import json
                     sa_json_payload = json.dumps(dict(st.secrets["gcp_service_account"]))
 
-                target_ref = gs_target_input.strip() or (online_url if source_mode == "Spreadsheet Online" else "")
+                typed_target = str(st.session_state.get("gs_target_input", "")).strip()
+                target_ref = typed_target or (online_url if source_mode == "Spreadsheet Online" else "")
+                ws_name_val = str(st.session_state.get("gs_worksheet_name", ""))
                 try:
                     if not sa_json_payload:
                         raise ValueError("Unggah file JSON Service Account, tempel JSON-nya di sidebar, atau atur st.secrets['gcp_service_account'].")
                     sheet_title, cell_count = push_edits_to_google_sheets(
                         service_account_json_str=sa_json_payload,
                         spreadsheet_id_or_url=target_ref,
-                        worksheet_name=gs_worksheet_name,
+                        worksheet_name=ws_name_val,
                         edited_frame=edited_results,
                         editable_cols=editable_cols,
                     )
@@ -751,6 +754,7 @@ elif page == "Data Explorer":
     st.write(f"Menampilkan {len(view):,} baris.")
     st.dataframe(view,use_container_width=True,hide_index=True)
     st.download_button("⬇️ Unduh data (Excel)",make_download(view),"data_explorer.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 
 
 st.sidebar.divider()
