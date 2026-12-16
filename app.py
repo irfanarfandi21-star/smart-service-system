@@ -1,3 +1,7 @@
+
+Ikon PY
+app_2
+
 import io
 import time
 from pathlib import Path
@@ -315,7 +319,7 @@ elif page == "Monitoring SLA & Aging":
 
 elif page == "Search Engine":
     st.subheader("Search Engine")
-    st.caption("Pencarian substring tanpa membedakan huruf besar/kecil dan filter kolom pada dataset aktif.")
+    st.caption("Pencarian substring tanpa membedakan huruf besar/kecil dan filter multi-pilihan pada dataset aktif.")
 
     def resolve_col(frame, candidates):
         col_map = {c.strip().casefold(): c for c in frame.columns}
@@ -342,19 +346,25 @@ elif page == "Search Engine":
     )
 
     f1, f2, f3 = st.columns(3)
-    selected_pic_se = f1.selectbox(
+    selected_pic_se = f1.multiselect(
         "PIC Project",
-        ["Semua"] + unique_filter_values(df, pic_search_col),
+        unique_filter_values(df, pic_search_col),
+        default=[],
+        placeholder="Kosongkan = Semua PIC Project",
         key="se_pic",
     )
-    selected_sf_se = f2.selectbox(
+    selected_sf_se = f2.multiselect(
         "Status SF",
-        ["Semua"] + unique_filter_values(df, sf_search_col),
+        unique_filter_values(df, sf_search_col),
+        default=[],
+        placeholder="Kosongkan = Semua Status SF",
         key="se_status_sf",
     )
-    selected_progress_se = f3.selectbox(
+    selected_progress_se = f3.multiselect(
         "Status Progress",
-        ["Semua"] + unique_filter_values(df, progress_search_col),
+        unique_filter_values(df, progress_search_col),
+        default=[],
+        placeholder="Kosongkan = Semua Status Progress",
         key="se_status_progress",
     )
 
@@ -370,11 +380,7 @@ elif page == "Search Engine":
     )
 
     has_query = bool(query.strip())
-    has_filters = (
-        selected_pic_se != "Semua"
-        or selected_sf_se != "Semua"
-        or selected_progress_se != "Semua"
-    )
+    has_filters = bool(selected_pic_se or selected_sf_se or selected_progress_se)
 
     if has_query or has_filters:
         before = get_resource_snapshot()
@@ -382,14 +388,14 @@ elif page == "Search Engine":
 
         mask = pd.Series(True, index=df.index)
 
-        if selected_pic_se != "Semua" and pic_search_col:
-            mask &= df[pic_search_col].fillna("").astype(str).str.strip() == selected_pic_se
+        if selected_pic_se and pic_search_col:
+            mask &= df[pic_search_col].fillna("").astype(str).str.strip().isin(selected_pic_se)
 
-        if selected_sf_se != "Semua" and sf_search_col:
-            mask &= df[sf_search_col].fillna("").astype(str).str.strip() == selected_sf_se
+        if selected_sf_se and sf_search_col:
+            mask &= df[sf_search_col].fillna("").astype(str).str.strip().isin(selected_sf_se)
 
-        if selected_progress_se != "Semua" and progress_search_col:
-            mask &= df[progress_search_col].fillna("").astype(str).str.strip() == selected_progress_se
+        if selected_progress_se and progress_search_col:
+            mask &= df[progress_search_col].fillna("").astype(str).str.strip().isin(selected_progress_se)
 
         if has_query:
             term = query.strip().casefold()
@@ -408,12 +414,12 @@ elif page == "Search Engine":
         after = get_resource_snapshot()
 
         ringkasan_filter = []
-        if selected_pic_se != "Semua":
-            ringkasan_filter.append(f"PIC={selected_pic_se}")
-        if selected_sf_se != "Semua":
-            ringkasan_filter.append(f"SF={selected_sf_se}")
-        if selected_progress_se != "Semua":
-            ringkasan_filter.append(f"Progress={selected_progress_se}")
+        if selected_pic_se:
+            ringkasan_filter.append(f"PIC={', '.join(selected_pic_se)}")
+        if selected_sf_se:
+            ringkasan_filter.append(f"SF={', '.join(selected_sf_se)}")
+        if selected_progress_se:
+            ringkasan_filter.append(f"Progress={', '.join(selected_progress_se)}")
 
         label_riwayat = query.strip() if has_query else f"[Filter: {', '.join(ringkasan_filter)}]"
         if has_query and ringkasan_filter:
@@ -533,3 +539,5 @@ elif page == "Data Explorer":
 
 st.sidebar.divider()
 st.sidebar.caption(f"Dataset aktif: {total_rows:,} baris × {total_cols:,} kolom")
+
+Menganalisis
