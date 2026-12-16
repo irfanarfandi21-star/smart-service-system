@@ -1,7 +1,4 @@
 
-Ikon PY
-app_2
-
 import io
 import time
 from pathlib import Path
