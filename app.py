@@ -34,16 +34,28 @@ def load_online_spreadsheet(url, file_type, sheet_name):
     import requests
 
     clean_url = url.strip()
-    # Convert a standard Google Sheets edit/share URL to its export endpoint.
-    match = re.search(r"docs\.google\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", clean_url)
-    if match:
-        sheet_id = match.group(1)
-        gid_match = re.search(r"(?:[?&#])gid=([0-9]+)", clean_url)
-        gid = gid_match.group(1) if gid_match else "0"
-        if file_type == "CSV":
-            clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+    # Tangani URL Google Sheets "Publish to web" (/spreadsheets/d/e/2PACX-...)
+    if "/spreadsheets/d/e/" in clean_url:
+        if "/pubhtml" in clean_url:
+            clean_url = clean_url.replace("/pubhtml", "/pub")
+        if "output=" not in clean_url:
+            sep = "&" if "?" in clean_url else "?"
+            clean_url += f"{sep}output={'csv' if file_type == 'CSV' else 'xlsx'}"
+        elif file_type == "CSV":
+            clean_url = re.sub(r"output=[^&]+", "output=csv", clean_url)
         else:
-            clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+            clean_url = re.sub(r"output=[^&]+", "output=xlsx", clean_url)
+    else:
+        # Tangani URL standar Google Sheets (/spreadsheets/d/{sheet_id}/...)
+        match = re.search(r"docs\.google\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", clean_url)
+        if match:
+            sheet_id = match.group(1)
+            gid_match = re.search(r"(?:[?&#])gid=([0-9]+)", clean_url)
+            gid = gid_match.group(1) if gid_match else "0"
+            if file_type == "CSV":
+                clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+            else:
+                clean_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
 
     # Excel Online / OneDrive share links can often be made downloadable by adding download=1.
     if "1drv.ms" in clean_url or "sharepoint.com" in clean_url:
