@@ -1,3 +1,4 @@
+
 import io
 import time
 from pathlib import Path
@@ -109,6 +110,15 @@ def get_resource_snapshot():
                 "ram_total": psutil.virtual_memory().total / (1024**3)}
     except Exception:
         return None
+
+def assign_edited_column(frame, idx, col_name, values):
+    if col_name not in frame.columns:
+        frame[col_name] = pd.Series(index=frame.index, dtype="object")
+    series = frame[col_name]
+    dtype_str = str(series.dtype).casefold()
+    if "string" in dtype_str or "arrow" in dtype_str or "datetime" in dtype_str:
+        frame[col_name] = series.astype("object")
+    frame.loc[idx, col_name] = values.tolist() if hasattr(values, "tolist") else values
 
 def resolve_col(frame, candidates):
     col_map = {c.strip().casefold(): c for c in frame.columns}
@@ -546,7 +556,7 @@ elif page == "Search Engine":
             col_save, col_dl1, col_dl2 = st.columns([1.2, 1.4, 1.4])
             if col_save.button("💾 Simpan Perubahan ke Sesi", use_container_width=True):
                 for col_name in editable_cols:
-                    st.session_state.edited_df.loc[edited_results.index, col_name] = edited_results[col_name]
+                    assign_edited_column(st.session_state.edited_df, edited_results.index, col_name, edited_results[col_name])
                 st.success("Perubahan pada Reason Progress, Target RFS, dan Klasifikasi berhasil disimpan ke sesi.")
 
             col_dl1.download_button(
@@ -560,7 +570,7 @@ elif page == "Search Engine":
             # Update salinan full dataset sementara untuk tombol unduh semua data
             full_export_df = st.session_state.edited_df.copy()
             for col_name in editable_cols:
-                full_export_df.loc[edited_results.index, col_name] = edited_results[col_name]
+                assign_edited_column(full_export_df, edited_results.index, col_name, edited_results[col_name])
             col_dl2.download_button(
                 "⬇️ Unduh seluruh dataset terupdate (Excel)",
                 make_download(full_export_df),
@@ -627,3 +637,4 @@ elif page == "Data Explorer":
 
 st.sidebar.divider()
 st.sidebar.caption(f"Dataset aktif: {total_rows:,} baris × {total_cols:,} kolom")
+
