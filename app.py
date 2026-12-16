@@ -9,6 +9,13 @@ import plotly.express as px
 import streamlit as st
 
 try:
+    import gspread
+    from google.oauth2.service_account import Credentials
+except ImportError:
+    gspread = None
+    Credentials = None
+
+try:
     import psutil
 except ImportError:
     psutil = None
@@ -112,13 +119,95 @@ def get_resource_snapshot():
         return None
 
 def assign_edited_column(frame, idx, col_name, values):
+    val_list = values.tolist() if hasattr(values, "tolist") else list(values)
     if col_name not in frame.columns:
-        frame[col_name] = pd.Series(index=frame.index, dtype="object")
-    series = frame[col_name]
-    dtype_str = str(series.dtype).casefold()
-    if "string" in dtype_str or "arrow" in dtype_str or "datetime" in dtype_str:
-        frame[col_name] = series.astype("object")
-    frame.loc[idx, col_name] = values.tolist() if hasattr(values, "tolist") else values
+        current_list = [None] * len(frame)
+    else:
+        current_list = [None if pd.isna(x) else x for x in frame[col_name].tolist()]
+
+    positions = frame.index.get_indexer(idx)
+    for pos, new_val in zip(positions, val_list):
+        if pos != -1:
+            current_list[pos] = None if (isinstance(new_val, float) and pd.isna(new_val)) else new_val
+
+    frame[col_name] = pd.Series(current_list, index=frame.index, dtype="object")
+
+def extract_spreadsheet_id(url: str):
+    import re
+    if not url:
+        return None
+    m = re.search(r"docs\.google\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", url.strip())
+    if not m:
+        return None
+    sid = m.group(1)
+    if sid == "e":
+        return None
+    return sid
+
+def get_gspread_client(service_account_json_str: str):
+    import json
+    if gspread is None or Credentials is None:
+        raise RuntimeError("Library gspread dan google-auth belum terinstal. Jalankan: pip install gspread google-auth")
+    info = json.loads(service_account_json_str)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds = Credentials.from_service_account_info(info, scopes=scopes)
+    return gspread.authorize(creds)
+
+def push_edits_to_google_sheets(
+    service_account_json_str: str,
+    spreadsheet_id_or_url: str,
+    worksheet_name: str,
+    edited_frame: pd.DataFrame,
+    editable_cols: list,
+):
+    sid = extract_spreadsheet_id(spreadsheet_id_or_url) or spreadsheet_id_or_url.strip()
+    if not sid:
+        raise ValueError("Spreadsheet ID atau URL Google Sheets tidak valid (pastikan bukan link /d/e/ Publish to web).")
+
+    client = get_gspread_client(service_account_json_str)
+    sh = client.open_by_key(sid)
+    ws = sh.worksheet(worksheet_name.strip()) if worksheet_name.strip() else sh.get_worksheet(0)
+
+    headers = ws.row_values(1)
+    if not headers:
+        raise ValueError("Worksheet kosong atau tidak memiliki baris header.")
+
+    header_map = {str(h).strip().casefold(): idx + 1 for idx, h in enumerate(headers)}
+    target_col_indices = {}
+    for col in editable_cols:
+        col_idx = header_map.get(str(col).strip().casefold())
+        if not col_idx:
+            for h_name, h_idx in header_map.items():
+                if str(col).strip().casefold() in h_name:
+                    col_idx = h_idx
+                    break
+        if col_idx:
+            target_col_indices[col] = col_idx
+
+    if not target_col_indices:
+        raise ValueError(f"Kolom {editable_cols} tidak ditemukan di baris header worksheet '{ws.title}'.")
+
+    # Cocokkan baris berdasarkan nomor baris sheet (df.index + 2 karena header di baris 1 & index 0-based)
+    updated_cells = 0
+    for df_idx, row in edited_frame.iterrows():
+        sheet_row = int(df_idx) + 2
+        if sheet_row < 2:
+            continue
+        for col, col_idx in target_col_indices.items():
+            val = row[col]
+            if pd.isna(val):
+                cell_val = ""
+            elif hasattr(val, "strftime"):
+                cell_val = val.strftime("%Y-%m-%d")
+            else:
+                cell_val = str(val)
+            ws.update_cell(sheet_row, col_idx, cell_val)
+            updated_cells += 1
+
+    return ws.title, updated_cells
 
 def resolve_col(frame, candidates):
     col_map = {c.strip().casefold(): c for c in frame.columns}
@@ -553,14 +642,42 @@ elif page == "Search Engine":
                 key="search_results_editor",
             )
 
-            col_save, col_dl1, col_dl2 = st.columns([1.2, 1.4, 1.4])
-            if col_save.button("💾 Simpan Perubahan ke Sesi", use_container_width=True):
+            col_save, col_gs, col_dl1, col_dl2 = st.columns([1.1, 1.3, 1.3, 1.3])
+            if col_save.button("💾 Simpan ke Sesi", use_container_width=True):
                 for col_name in editable_cols:
                     assign_edited_column(st.session_state.edited_df, edited_results.index, col_name, edited_results[col_name])
                 st.success("Perubahan pada Reason Progress, Target RFS, dan Klasifikasi berhasil disimpan ke sesi.")
 
+            if col_gs.button("☁️ Simpan ke Google Sheets", use_container_width=True):
+                for col_name in editable_cols:
+                    assign_edited_column(st.session_state.edited_df, edited_results.index, col_name, edited_results[col_name])
+                sa_json_payload = ""
+                if gs_sa_file is not None:
+                    sa_json_payload = gs_sa_file.getvalue().decode("utf-8")
+                elif gs_sa_text.strip():
+                    sa_json_payload = gs_sa_text.strip()
+                elif "gcp_service_account" in st.secrets:
+                    import json
+                    sa_json_payload = json.dumps(dict(st.secrets["gcp_service_account"]))
+
+                target_ref = gs_target_input.strip() or (online_url if source_mode == "Spreadsheet Online" else "")
+                try:
+                    if not sa_json_payload:
+                        raise ValueError("Unggah file JSON Service Account, tempel JSON-nya di sidebar, atau atur st.secrets['gcp_service_account'].")
+                    sheet_title, cell_count = push_edits_to_google_sheets(
+                        service_account_json_str=sa_json_payload,
+                        spreadsheet_id_or_url=target_ref,
+                        worksheet_name=gs_worksheet_name,
+                        edited_frame=edited_results,
+                        editable_cols=editable_cols,
+                    )
+                    load_online_spreadsheet.clear()
+                    st.success(f"Berhasil menyimpan {cell_count} pembaruan sel ke tab '{sheet_title}' di Google Sheets.")
+                except Exception as gs_err:
+                    st.error(f"Gagal menyimpan ke Google Sheets: {gs_err}")
+
             col_dl1.download_button(
-                "⬇️ Unduh hasil pencarian (Excel)",
+                "⬇️ Unduh hasil (Excel)",
                 make_download(edited_results),
                 "hasil_pencarian_edited.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -572,7 +689,7 @@ elif page == "Search Engine":
             for col_name in editable_cols:
                 assign_edited_column(full_export_df, edited_results.index, col_name, edited_results[col_name])
             col_dl2.download_button(
-                "⬇️ Unduh seluruh dataset terupdate (Excel)",
+                "⬇️ Unduh semua (Excel)",
                 make_download(full_export_df),
                 "dataset_project_updated.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -635,6 +752,34 @@ elif page == "Data Explorer":
     st.dataframe(view,use_container_width=True,hide_index=True)
     st.download_button("⬇️ Unduh data (Excel)",make_download(view),"data_explorer.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+
+st.sidebar.divider()
+st.sidebar.markdown("### ☁️ Simpan ke Google Sheets")
+st.sidebar.caption("Opsional: gunakan Service Account yang punya akses **Editor** ke spreadsheet.")
+gs_target_input = st.sidebar.text_input(
+    "URL / ID Spreadsheet Target",
+    value="",
+    placeholder="https://docs.google.com/spreadsheets/d/ID/edit",
+    key="gs_target_input",
+)
+gs_worksheet_name = st.sidebar.text_input(
+    "Nama Worksheet / Tab",
+    value="",
+    placeholder="Kosongkan = tab pertama",
+    key="gs_worksheet_name",
+)
+gs_sa_file = st.sidebar.file_uploader(
+    "File JSON Service Account",
+    type=["json"],
+    key="gs_sa_file",
+)
+gs_sa_text = st.sidebar.text_area(
+    "Atau tempel isi JSON Service Account",
+    value="",
+    height=90,
+    placeholder='{"type": "service_account", ...}',
+    key="gs_sa_text",
+)
+
 st.sidebar.divider()
 st.sidebar.caption(f"Dataset aktif: {total_rows:,} baris × {total_cols:,} kolom")
-
