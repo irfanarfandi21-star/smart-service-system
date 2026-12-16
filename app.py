@@ -1,4 +1,3 @@
-
 import io
 import time
 from pathlib import Path
@@ -36,7 +35,7 @@ def load_online_spreadsheet(url, file_type, sheet_name):
 
     clean_url = url.strip()
     # Convert a standard Google Sheets edit/share URL to its export endpoint.
-    match = re.search(r"docs\\.google\\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", clean_url)
+    match = re.search(r"docs\.google\.com/spreadsheets/d/([a-zA-Z0-9-_]+)", clean_url)
     if match:
         sheet_id = match.group(1)
         gid_match = re.search(r"(?:[?&#])gid=([0-9]+)", clean_url)
@@ -99,6 +98,14 @@ def get_resource_snapshot():
     except Exception:
         return None
 
+def resolve_col(frame, candidates):
+    col_map = {c.strip().casefold(): c for c in frame.columns}
+    for cand in candidates:
+        found = col_map.get(cand.strip().casefold())
+        if found:
+            return found
+    return None
+
 st.sidebar.markdown("## 🔎 Smart Service")
 st.sidebar.caption("SLA Aging Monitor & Intelligent Search")
 st.sidebar.caption("Data dapat diambil langsung dari spreadsheet online.")
@@ -123,6 +130,8 @@ try:
             sheet_name = st.sidebar.text_input("Nama sheet (opsional)", placeholder="Kosongkan untuk sheet pertama")
         if st.sidebar.button("🔄 Ambil / Refresh Data Online", use_container_width=True):
             load_online_spreadsheet.clear()
+            st.session_state.pop("edited_df", None)
+            st.session_state.pop("edited_source_sig", None)
         if not online_url.strip():
             st.info("Masukkan URL spreadsheet online pada sidebar, lalu klik **Ambil / Refresh Data Online**.")
             if DEFAULT_FILE.exists():
@@ -163,6 +172,22 @@ except Exception as exc:
 for key, default in [("search_history", []), ("resource_history", []), ("sla_alert_seen", None)]:
     if key not in st.session_state:
         st.session_state[key] = default
+
+# Simpan salinan dataset di session_state agar hasil edit di Search Engine tersimpan selama sesi aktif
+source_sig = f"{source_mode}:{source_name}:{df.shape}"
+if st.session_state.get("edited_source_sig") != source_sig or "edited_df" not in st.session_state:
+    working_df = df.copy()
+    if resolve_col(working_df, ["Reason Progress", "Reason progress"]) is None:
+        working_df["Reason Progress"] = ""
+    if resolve_col(working_df, ["Target RFS", "target rfs"]) is None:
+        working_df["Target RFS"] = pd.NaT
+    if resolve_col(working_df, ["Klasifikasi", "klasifikasi"]) is None:
+        working_df["Klasifikasi"] = ""
+    st.session_state.edited_df = working_df
+    st.session_state.edited_source_sig = source_sig
+
+df = st.session_state.edited_df
+search_frame = df.fillna("").astype(str).apply(lambda col: col.str.casefold())
 
 total_rows, total_cols = df.shape
 st.markdown(f"""<div class="hero"><h1>Smart Service System</h1>
@@ -318,14 +343,6 @@ elif page == "Search Engine":
     st.subheader("Search Engine")
     st.caption("Pencarian substring tanpa membedakan huruf besar/kecil dan filter multi-pilihan pada dataset aktif.")
 
-    def resolve_col(frame, candidates):
-        col_map = {c.strip().casefold(): c for c in frame.columns}
-        for cand in candidates:
-            found = col_map.get(cand.strip().casefold())
-            if found:
-                return found
-        return None
-
     def unique_filter_values(frame, col):
         if not col or col not in frame.columns:
             return []
@@ -468,14 +485,76 @@ elif page == "Search Engine":
         else:
             st.warning("Pengukuran RAM/CPU tidak tersedia. Instal psutil: pip install psutil")
 
-        st.markdown("### Hasil Pencarian")
-        st.dataframe(results, use_container_width=True, hide_index=True)
+        st.markdown("### Hasil Pencarian (Dapat Diedit)")
+        st.caption("Kolom yang dapat diedit: **Reason Progress**, **Target RFS**, dan **Klasifikasi** (Rollback / Project Delay).")
+
         if not results.empty:
-            st.download_button(
-                "⬇️ Unduh hasil (Excel)",
-                make_download(results),
-                "hasil_pencarian.xlsx",
+            reason_col = resolve_col(results, ["Reason Progress", "Reason progress"])
+            target_rfs_col = resolve_col(results, ["Target RFS", "target rfs"])
+            klasifikasi_col = resolve_col(results, ["Klasifikasi", "klasifikasi"])
+
+            # Pastikan tipe data sesuai untuk editor (Date & Text)
+            results[reason_col] = results[reason_col].fillna("").astype(str)
+            results[target_rfs_col] = pd.to_datetime(results[target_rfs_col], errors="coerce", dayfirst=True).dt.date
+            results[klasifikasi_col] = results[klasifikasi_col].fillna("").astype(str)
+
+            # Tampilkan 3 kolom editable di bagian depan agar mudah diakses tanpa scroll jauh
+            editable_cols = [reason_col, target_rfs_col, klasifikasi_col]
+            other_cols = [c for c in results.columns if c not in editable_cols]
+            ordered_results = results[editable_cols + other_cols]
+
+            column_config = {
+                reason_col: st.column_config.TextColumn(
+                    "Reason Progress",
+                    help="Isi alasan atau catatan progres pekerjaan",
+                    width="medium",
+                ),
+                target_rfs_col: st.column_config.DateColumn(
+                    "Target RFS",
+                    help="Pilih tanggal Target RFS",
+                    format="DD/MM/YYYY",
+                ),
+                klasifikasi_col: st.column_config.SelectboxColumn(
+                    "Klasifikasi",
+                    help="Pilih klasifikasi kendala (Rollback / Project Delay)",
+                    options=["", "Rollback", "Project Delay"],
+                    required=False,
+                ),
+            }
+
+            edited_results = st.data_editor(
+                ordered_results,
+                column_config=column_config,
+                disabled=other_cols,
+                use_container_width=True,
+                hide_index=True,
+                key="search_results_editor",
+            )
+
+            col_save, col_dl1, col_dl2 = st.columns([1.2, 1.4, 1.4])
+            if col_save.button("💾 Simpan Perubahan ke Sesi", use_container_width=True):
+                for col_name in editable_cols:
+                    st.session_state.edited_df.loc[edited_results.index, col_name] = edited_results[col_name]
+                st.success("Perubahan pada Reason Progress, Target RFS, dan Klasifikasi berhasil disimpan ke sesi.")
+
+            col_dl1.download_button(
+                "⬇️ Unduh hasil pencarian (Excel)",
+                make_download(edited_results),
+                "hasil_pencarian_edited.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+
+            # Update salinan full dataset sementara untuk tombol unduh semua data
+            full_export_df = st.session_state.edited_df.copy()
+            for col_name in editable_cols:
+                full_export_df.loc[edited_results.index, col_name] = edited_results[col_name]
+            col_dl2.download_button(
+                "⬇️ Unduh seluruh dataset terupdate (Excel)",
+                make_download(full_export_df),
+                "dataset_project_updated.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
             )
         else:
             st.warning("Tidak ada data yang cocok.")
@@ -536,4 +615,3 @@ elif page == "Data Explorer":
 
 st.sidebar.divider()
 st.sidebar.caption(f"Dataset aktif: {total_rows:,} baris × {total_cols:,} kolom")
-
